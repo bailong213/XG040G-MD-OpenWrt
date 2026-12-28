@@ -38,7 +38,7 @@ jobs:
 
       - name: Clone PonWrt (AN7581 / XG-040G-MD) source
         run: |
-          git clone --depth 1 -b $REPO_BRANCH $REPO_URL openwrt
+          git clone --depth 1 $REPO_URL openwrt
           ln -sf $(pwd)/openwrt $GITHUB_WORKSPACE/openwrt
 
       - name: Update & Install feeds
