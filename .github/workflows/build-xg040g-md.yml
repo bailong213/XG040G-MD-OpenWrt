@@ -1,0 +1,125 @@
+name: Build Custom OpenWrt for Nokia XG-040G-MD
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: 'Firmware Version Tag'
+        required: true
+        default: 'v1.0-custom'
+
+env:
+  REPO_URL: https://github.com/pbs05/ponwrt.git
+  REPO_BRANCH: main
+  TZ: Asia/Shanghai
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Initialization environment
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          sudo rm -rf /etc/apt/sources.list.d/* /usr/share/dotnet /usr/local/lib/android /opt/ghc
+          sudo apt-get update -qq
+          sudo apt-get -y install ack antlr3 asciidoc autoconf automake autopoint binutils bison \
+            build-essential bzip2 ccache cmake cpio curl device-tree-compiler fastjar flex gawk \
+            gettext gcc-multilib g++-multilib git gperf haveged help2man intltool libc6-dev-i386 \
+            libelf-dev libglib2.0-dev libgmp3-dev libltdl-dev libmpc-dev libmpfr-dev libncurses5-dev \
+            libncursesw5-dev libreadline-dev libssl-dev libtool lrzsz mkisofs msmtp nano ninja-build \
+            p7zip p7zip-full patch pkgconf python3 python3-pip python3-ply python3-docutils \
+            python3-pyelftools qemu-utils re2c rsync scons squashfs-tools subversion swig texinfo \
+            uglifyjs upx-ucl unzip vim wget xmlto xxd zlib1g-dev zstd
+
+      - name: Clone PonWrt (AN7581 / XG-040G-MD) source
+        run: |
+          git clone --depth 1 -b $REPO_BRANCH $REPO_URL openwrt
+          ln -sf $(pwd)/openwrt $GITHUB_WORKSPACE/openwrt
+
+      - name: Update & Install feeds
+        working-directory: ./openwrt
+        run: |
+          ./scripts/feeds update -a
+          ./scripts/feeds install -a
+
+      - name: Apply custom config & HP P1106 firmware
+        working-directory: ./openwrt
+        run: |
+          cp $GITHUB_WORKSPACE/xg040g-md.config .config
+          mkdir -p files/lib/firmware/hp files/etc/hotplug.d/usb files/etc/config
+
+          wget -qO /tmp/sihpP1106.tar.gz "https://github.com/koenkooi/foo2zjs/raw/master/firmware/sihpP1106.tar.gz"
+          tar -xzf /tmp/sihpP1106.tar.gz -C /tmp
+          printf '\033%%-12345X@PJL ENTER LANGUAGE=ACL\r\n' > files/lib/firmware/hp/sihpP1106.dl
+          cat /tmp/sihpP1106.img >> files/lib/firmware/hp/sihpP1106.dl
+          printf '\033%%-12345X' >> files/lib/firmware/hp/sihpP1106.dl
+
+          cat << 'EOF' > files/etc/hotplug.d/usb/20-hp-p1106
+          #!/bin/sh
+          FIRMWARE="/lib/firmware/hp/sihpP1106.dl"
+          LP_DEV="/dev/usb/lp0"
+          if [ "$ACTION" = "add" ] && [ "$SUBSYSTEM" = "usb" ]; then
+              case "$PRODUCT" in
+                  3f0/2a/*|03f0/002a/*)
+                      logger -t hp-p1106 "Detected HP P1106 ($PRODUCT), waiting for $LP_DEV..."
+                      for i in $(seq 1 15); do
+                          if [ -c "$LP_DEV" ]; then
+                              sleep 1
+                              cat "$FIRMWARE" > "$LP_DEV"
+                              logger -t hp-p1106 "Firmware sent to $LP_DEV successfully."
+                              exit 0
+                          fi
+                          sleep 1
+                      done
+                      ;;
+              esac
+          fi
+          EOF
+          chmod +x files/etc/hotplug.d/usb/20-hp-p1106
+
+          cat << 'EOF' > files/etc/config/p910nd
+          config p910nd
+          	option device '/dev/usb/lp0'
+          	option port '0'
+          	option bidirectional '1'
+          	option enabled '1'
+          EOF
+
+          make defconfig
+
+      - name: Download packages
+        working-directory: ./openwrt
+        run: |
+          make download -j8
+          find dl -size -1024c -exec ls -l {} \;
+          find dl -size -1024c -exec rm -f {} \;
+
+      - name: Compile firmware
+        working-directory: ./openwrt
+        run: |
+          make -j$(nproc) || make -j1 V=s
+
+      - name: Organize output files
+        id: organize
+        working-directory: ./openwrt
+        run: |
+          mkdir -p $GITHUB_WORKSPACE/output
+          find bin/targets/ -type f \( -name "*xg-040g-md*" -o -name "*an7581*" \) -exec cp {} $GITHUB_WORKSPACE/output/ \;
+          ls -lh $GITHUB_WORKSPACE/output/
+
+      - name: Upload Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ github.event.inputs.tag }}-${{ github.run_number }}
+          name: Nokia XG-040G-MD Custom (${{ github.event.inputs.tag }})
+          files: output/*
+          body: |
+            ### 诺基亚贝尔 XG-040G-MD 专属定制固件
+            - **平台**: 达发 AN7581 (开启 NPU 硬件加速)
+            - **内置服务**: WireGuard + USB 打印服务 (p910nd / HP P1106 固件与热插拔脚本已预置)
+            - **代理底座**: 已预装 dnsmasq-full / kmod-tun / tproxy 完整依赖，刷完直接运行 oixClash OpenWrt 安装脚本即可。
