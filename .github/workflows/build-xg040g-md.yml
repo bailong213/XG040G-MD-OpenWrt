@@ -53,11 +53,16 @@ jobs:
           cp $GITHUB_WORKSPACE/xg040g-md.config .config
           mkdir -p files/lib/firmware/hp files/etc/hotplug.d/usb files/etc/config
 
-          wget -qO /tmp/sihpP1106.tar.gz "https://github.com/koenkooi/foo2zjs/raw/master/firmware/sihpP1106.tar.gz"
-          tar -xzf /tmp/sihpP1106.tar.gz -C /tmp
-          printf '\033%%-12345X@PJL ENTER LANGUAGE=ACL\r\n' > files/lib/firmware/hp/sihpP1106.dl
-          cat /tmp/sihpP1106.img >> files/lib/firmware/hp/sihpP1106.dl
-          printf '\033%%-12345X' >> files/lib/firmware/hp/sihpP1106.dl
+          if wget -qO /tmp/sihpP1106.tar.gz "https://github.com/koenkooi/foo2zjs/raw/master/firmware/sihpP1106.tar.gz" || \
+             wget -qO /tmp/sihpP1106.tar.gz "http://foo2zjs.rkkda.com/firmware/sihpP1106.tar.gz"; then
+            tar -xzf /tmp/sihpP1106.tar.gz -C /tmp
+            printf '\033%%-12345X@PJL ENTER LANGUAGE=ACL\r\n' > files/lib/firmware/hp/sihpP1106.dl
+            cat /tmp/sihpP1106.img >> files/lib/firmware/hp/sihpP1106.dl
+            printf '\033%%-12345X' >> files/lib/firmware/hp/sihpP1106.dl
+            echo "HP P1106 firmware packed successfully."
+          else
+            echo "WARNING: HP P1106 firmware download failed, skipping so OpenWrt build continues."
+          fi
 
           cat << 'EOF' > files/etc/hotplug.d/usb/20-hp-p1106
           #!/bin/sh
