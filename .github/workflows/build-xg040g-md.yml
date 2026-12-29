@@ -1,17 +1,10 @@
-name: Build Custom OpenWrt for Nokia XG-040G-MD
+name: Build Custom OpenWrt for H3C HM2004-DU
 
 on:
   workflow_dispatch:
-    inputs:
-      tag:
-        description: 'Firmware Version Tag'
-        required: true
-        default: 'v1.0-custom'
 
-env:
-  REPO_URL: https://github.com/pbs05/ponwrt.git
-  REPO_BRANCH: main
-  TZ: Asia/Shanghai
+permissions:
+  contents: write
 
 jobs:
   build:
@@ -21,110 +14,92 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Initialization environment
-        env:
-          DEBIAN_FRONTEND: noninteractive
+      - name: Free up disk space
         run: |
-          sudo rm -rf /etc/apt/sources.list.d/* /usr/share/dotnet /usr/local/lib/android /opt/ghc
-          sudo apt-get update -qq
-          sudo apt-get -y install ack antlr3 asciidoc autoconf automake autopoint binutils bison \
-            build-essential bzip2 ccache cmake cpio curl device-tree-compiler fastjar flex gawk \
-            gettext gcc-multilib g++-multilib git gperf haveged help2man intltool libc6-dev-i386 \
-            libelf-dev libglib2.0-dev libgmp3-dev libltdl-dev libmpc-dev libmpfr-dev libncurses5-dev \
-            libncursesw5-dev libreadline-dev libssl-dev libtool lrzsz mkisofs msmtp nano ninja-build \
-            p7zip p7zip-full patch pkgconf python3 python3-pip python3-ply python3-docutils \
-            python3-pyelftools qemu-utils re2c rsync scons squashfs-tools subversion swig texinfo \
-            uglifyjs upx-ucl unzip vim wget xmlto xxd zlib1g-dev zstd
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          sudo apt-get clean
+          df -h
 
-      - name: Clone PonWrt (AN7581 / XG-040G-MD) source
+      - name: Install build dependencies
         run: |
-          git clone --depth 1 $REPO_URL openwrt
-          ln -sf $(pwd)/openwrt $GITHUB_WORKSPACE/openwrt
+          sudo apt-get update
+          sudo apt-get install -y ack antlr3 asciidoc autoconf automake autopoint binutils bison build-essential \
+            bzip2 ccache cmake cpio curl device-tree-compiler fastjar flex gawk gettext gcc-multilib g++-multilib \
+            git gperf haveged help2man intltool libc6-dev-i386 libelf-dev libglib2.0-dev libgmp3-dev libltdl-dev \
+            libmpc-dev libmpfr-dev libncurses5-dev libncursesw5-dev libreadline-dev libssl-dev libtool lrzsz \
+            mkisofs msmtp nano ninja-build p7zip p7zip-full patch pkgconf python3 python3-pyelftools \
+            python3-setuptools qemu-utils rsync scons squashfs-tools subversion swig texinfo uglifyjs upx-ucl \
+            unzip vim wget xmlto xxd zlib1g-dev
 
-      - name: Update & Install feeds
-        working-directory: ./openwrt
+      - name: Clone PonWrt source code
         run: |
+          git clone --depth 1 https://github.com/PonWrt/PonWrt.git openwrt
+          cd openwrt
           ./scripts/feeds update -a
           ./scripts/feeds install -a
 
-      - name: Apply custom config & HP P1106 firmware
-        working-directory: ./openwrt
+      - name: Load custom config & bundle HP P1106 firmware + hotplug
         run: |
-          cp $GITHUB_WORKSPACE/xg040g-md.config .config
-          mkdir -p files/lib/firmware/hp files/etc/hotplug.d/usb files/etc/config
+          cp xg040g-md.config openwrt/.config
+          mkdir -p openwrt/files/etc/hotplug.d/usb
 
-          if wget -qO /tmp/sihpP1106.tar.gz "https://github.com/koenkooi/foo2zjs/raw/master/firmware/sihpP1106.tar.gz" || \
-             wget -qO /tmp/sihpP1106.tar.gz "http://foo2zjs.rkkda.com/firmware/sihpP1106.tar.gz"; then
-            tar -xzf /tmp/sihpP1106.tar.gz -C /tmp
-            printf '\033%%-12345X@PJL ENTER LANGUAGE=ACL\r\n' > files/lib/firmware/hp/sihpP1106.dl
-            cat /tmp/sihpP1106.img >> files/lib/firmware/hp/sihpP1106.dl
-            printf '\033%%-12345X' >> files/lib/firmware/hp/sihpP1106.dl
-            echo "HP P1106 firmware packed successfully."
-          else
-            echo "WARNING: HP P1106 firmware download failed, skipping so OpenWrt build continues."
-          fi
+          # 自动下载并校验 HP LaserJet Pro P1106 冷启动固件 (sihpP1106.dl)
+          curl -fSL "https://oleg.wl500g.info/hplj/sihpP1106.dl" -o openwrt/files/etc/sihpP1106.dl \
+            || curl -fSL "https://raw.githubusercontent.com/koenkooi/foo2zjs/master/sihpP1106.dl" -o openwrt/files/etc/sihpP1106.dl
+          test -s openwrt/files/etc/sihpP1106.dl
+          ls -lh openwrt/files/etc/sihpP1106.dl
 
-          cat << 'EOF' > files/etc/hotplug.d/usb/20-hp-p1106
+          # 预置 USB 热插拔脚本：检测到 P1106 通电插入后自动灌入固件并重启 p910nd
+          cat << 'EOF' > openwrt/files/etc/hotplug.d/usb/20-hp-p1106
           #!/bin/sh
-          FIRMWARE="/lib/firmware/hp/sihpP1106.dl"
-          LP_DEV="/dev/usb/lp0"
-          if [ "$ACTION" = "add" ] && [ "$SUBSYSTEM" = "usb" ]; then
-              case "$PRODUCT" in
-                  3f0/2a/*|03f0/002a/*)
-                      logger -t hp-p1106 "Detected HP P1106 ($PRODUCT), waiting for $LP_DEV..."
-                      for i in $(seq 1 15); do
-                          if [ -c "$LP_DEV" ]; then
-                              sleep 1
-                              cat "$FIRMWARE" > "$LP_DEV"
-                              logger -t hp-p1106 "Firmware sent to $LP_DEV successfully."
-                              exit 0
-                          fi
-                          sleep 1
-                      done
-                      ;;
-              esac
+          if [ "$ACTION" = "add" ] && [ -n "$DEVNAME" ]; then
+            case "$DEVNAME" in
+              usb/lp*|lp*)
+                sleep 2
+                if [ -f /etc/sihpP1106.dl ] && [ -e "/dev/$DEVNAME" ]; then
+                  cat /etc/sihpP1106.dl > "/dev/$DEVNAME"
+                  sleep 2
+                fi
+                /etc/init.d/p910nd restart
+                ;;
+            esac
           fi
           EOF
-          chmod +x files/etc/hotplug.d/usb/20-hp-p1106
+          chmod +x openwrt/files/etc/hotplug.d/usb/20-hp-p1106
 
-          cat << 'EOF' > files/etc/config/p910nd
-          config p910nd
-          	option device '/dev/usb/lp0'
-          	option port '0'
-          	option bidirectional '1'
-          	option enabled '1'
-          EOF
-
+          cd openwrt
           make defconfig
 
-      - name: Download packages
-        working-directory: ./openwrt
+      - name: Download package sources
         run: |
-          make download -j8
+          cd openwrt
+          make download -j$(nproc)
           find dl -size -1024c -exec ls -l {} \;
           find dl -size -1024c -exec rm -f {} \;
 
       - name: Compile firmware
-        working-directory: ./openwrt
         run: |
+          cd openwrt
           make -j$(nproc) || make -j1 V=s
 
       - name: Organize output files
-        id: organize
-        working-directory: ./openwrt
         run: |
-          mkdir -p $GITHUB_WORKSPACE/output
-          find bin/targets/ -type f \( -name "*xg-040g-md*" -o -name "*an7581*" \) -exec cp {} $GITHUB_WORKSPACE/output/ \;
-          ls -lh $GITHUB_WORKSPACE/output/
+          mkdir -p release_files
+          find openwrt/bin/targets/airoha/an7581/ -type f \( \
+            -name "*hm2004*sysupgrade.bin" -o \
+            -name "*hm2004*initramfs*" -o \
+            -name "*hm2004*.manifest" \
+          \) -exec cp {} release_files/ \;
+          ls -lh release_files/
 
       - name: Upload Release
         uses: softprops/action-gh-release@v2
         with:
-          tag_name: ${{ github.event.inputs.tag }}-${{ github.run_number }}
-          name: Nokia XG-040G-MD Custom (${{ github.event.inputs.tag }})
-          files: output/*
+          tag_name: hm2004-du-${{ github.run_number }}
+          name: H3C HM2004-DU Custom Firmware #${{ github.run_number }}
           body: |
-            ### 诺基亚贝尔 XG-040G-MD 专属定制固件
-            - **平台**: 达发 AN7581 (开启 NPU 硬件加速)
-            - **内置服务**: WireGuard + USB 打印服务 (p910nd / HP P1106 固件与热插拔脚本已预置)
-            - **代理底座**: 已预装 dnsmasq-full / kmod-tun / tproxy 完整依赖，刷完直接运行 oixClash OpenWrt 安装脚本即可。
+            ### 新华三 H3C HM2004-DU 专属定制固件
+            - **平台**：达发 AN7581（开启 NPU 硬件加速 + AX3000 Wi-Fi 6 MT7976 驱动）
+            - **内置服务**：WireGuard + USB 打印服务（已内置 `sihpP1106.dl` 固件与热插拔自动唤醒脚本）
+            - **代理底座**：已预装 `dnsmasq-full` / `kmod-tun` / `nft-tproxy` 完整依赖，刷完直接运行 `oixClash` 安装脚本即可。
+          files: release_files/*
