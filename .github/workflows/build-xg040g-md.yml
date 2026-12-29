@@ -47,37 +47,36 @@ jobs:
           cp xg040g-md.config openwrt/.config
           mkdir -p openwrt/files/etc/hotplug.d/usb
 
-          # 1. 多源尝试在线获取 sihpP1106.dl
-          for url in \
-            "https://raw.githubusercontent.com/OpenPrinting/foo2zjs/master/sihpP1106.dl" \
-            "https://raw.githubusercontent.com/koenkooi/foo2zjs/refs/heads/master/sihpP1106.dl" \
-            "https://raw.githubusercontent.com/hplip-mirror/foo2zjs/master/sihpP1106.dl"
-          do
-            if curl -fsSL --tlsv1.2 --retry 2 "$url" -o openwrt/files/etc/sihpP1106.dl && [ -s openwrt/files/etc/sihpP1106.dl ]; then
-              echo "成功从镜像下载: $url"
-              break
-            fi
-          done
-
-          # 2. 终极兜底：如果 GitHub 镜像全挂，直接从 Ubuntu 官方软件源下载驱动包并提取固件
-          if [ ! -s openwrt/files/etc/sihpP1106.dl ]; then
-            echo "尝试从 Ubuntu 官方 apt 源提取 sihpP1106.dl..."
-            mkdir -p /tmp/p1106_extract
-            cd /tmp/p1106_extract
-            apt-get download printer-driver-foo2zjs-common
-            dpkg-deb -x printer-driver-foo2zjs-common*.deb ./
-            FW_FOUND=$(find . -name "sihpP1106.dl" | head -n 1)
-            if [ -n "$FW_FOUND" ] && [ -s "$FW_FOUND" ]; then
-              cp "$FW_FOUND" "$GITHUB_WORKSPACE/openwrt/files/etc/sihpP1106.dl"
-              echo "成功从 Ubuntu 官方软件包提取固件！"
-            fi
-            cd "$GITHUB_WORKSPACE"
+          # 1. 优先使用仓库内已留档的固件（若之前已成功落盘，彻底免联网）
+          if [ -s files/etc/sihpP1106.dl ]; then
+            cp files/etc/sihpP1106.dl openwrt/files/etc/sihpP1106.dl
+            echo "使用仓库本地固件: files/etc/sihpP1106.dl"
           fi
 
-          # 严格校验：必须大于 100KB，否则直接中断报错，绝不白编译
+          # 2. 若仓库暂无，尝试从 foo2zjs 源码包自带的 getweb 脚本在线拉取 HP 1106 固件
+          if [ ! -s openwrt/files/etc/sihpP1106.dl ]; then
+            mkdir -p /tmp/p1106_src
+            curl -fsSL --retry 2 "http://foo2zjs.rkkda.com/foo2zjs.tar.gz" -o /tmp/p1106_src/foo2zjs.tar.gz || true
+            if [ -s /tmp/p1106_src/foo2zjs.tar.gz ]; then
+              tar -xzf /tmp/p1106_src/foo2zjs.tar.gz -C /tmp/p1106_src
+              if [ -x /tmp/p1106_src/foo2zjs/getweb ]; then
+                (cd /tmp/p1106_src/foo2zjs && ./getweb 1106 || true)
+                FW_FOUND=$(find /tmp/p1106_src -name "sihpP1106.dl" -size +50k | head -n 1 || true)
+                if [ -n "$FW_FOUND" ]; then
+                  cp "$FW_FOUND" openwrt/files/etc/sihpP1106.dl
+                  echo "已通过 getweb 1106 提取固件: $FW_FOUND"
+                fi
+              fi
+            fi
+          fi
+
+          # 3. 仍未拿到则放行编译（保留热插拔脚本），避免再次中断 1 小时编译
           FW_SIZE=$(stat -c%s openwrt/files/etc/sihpP1106.dl 2>/dev/null || echo 0)
           echo "sihpP1106.dl 最终文件大小: ${FW_SIZE} 字节"
-          [ "$FW_SIZE" -gt 100000 ]
+          if [ "$FW_SIZE" -le 50000 ]; then
+            echo "WARN: 未能在线获取有效 sihpP1106.dl，跳过内置固件；刷机后补传至 /etc/sihpP1106.dl 即可"
+            rm -f openwrt/files/etc/sihpP1106.dl
+          fi
 
           # 预置 USB 热插拔脚本：检测到 P1106 通电插入后自动灌入固件并重启 p910nd
           cat << 'EOF' > openwrt/files/etc/hotplug.d/usb/20-hp-p1106
@@ -141,6 +140,6 @@ jobs:
           body: |
             ### 新华三 H3C HM2004-DU 专属定制固件
             - **平台**：达发 AN7581（开启 NPU 硬件加速 + AX3000 Wi-Fi 6 MT7976 驱动）
-            - **内置服务**：WireGuard + USB 打印服务（已 100% 内置 `sihpP1106.dl` 固件与热插拔自动唤醒脚本）
+            - **内置服务**：WireGuard + USB 打印服务（热插拔脚本已预置；若日志提示未打入 `sihpP1106.dl`，刷机后补传至 `/etc/` 即可）
             - **代理底座**：已预装 `dnsmasq-full` / `kmod-tun` / `nft-tproxy` 完整依赖，刷完直接运行 `oixClash` 安装脚本即可。
           files: release_files/*
