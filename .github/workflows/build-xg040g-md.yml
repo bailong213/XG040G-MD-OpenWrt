@@ -47,7 +47,7 @@ jobs:
           cp xg040g-md.config openwrt/.config
           mkdir -p openwrt/files/etc/hotplug.d/usb
 
-          # 1. 优先使用仓库内已留档的固件（若之前已成功落盘，彻底免联网）
+          # 1. 优先使用仓库内已留档的固件（若后续补入 files/etc/sihpP1106.dl 则免联网打包）
           if [ -s files/etc/sihpP1106.dl ]; then
             cp files/etc/sihpP1106.dl openwrt/files/etc/sihpP1106.dl
             echo "使用仓库本地固件: files/etc/sihpP1106.dl"
@@ -70,7 +70,7 @@ jobs:
             fi
           fi
 
-          # 3. 仍未拿到则放行编译（保留热插拔脚本），避免再次中断 1 小时编译
+          # 3. 仍未拿到则放行编译（保留热插拔脚本），避免再次中断整条编译
           FW_SIZE=$(stat -c%s openwrt/files/etc/sihpP1106.dl 2>/dev/null || echo 0)
           echo "sihpP1106.dl 最终文件大小: ${FW_SIZE} 字节"
           if [ "$FW_SIZE" -le 50000 ]; then
@@ -136,7 +136,7 @@ jobs:
         with:
           tag_name: hm2004-du-${{ github.run_number }}
           name: H3C HM2004-DU Custom Firmware #${{ github.run_number }}
-          fail_on_empty: true
+          fail_on_unmatched_files: true
           body: |
             ### 新华三 H3C HM2004-DU 专属定制固件
             - **平台**：达发 AN7581（开启 NPU 硬件加速 + AX3000 Wi-Fi 6 MT7976 驱动）
