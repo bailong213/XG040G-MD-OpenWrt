@@ -47,27 +47,39 @@ jobs:
           cp xg040g-md.config openwrt/.config
           mkdir -p openwrt/files/etc/hotplug.d/usb
 
-          FW_OK=0
+          # 1. 多源尝试在线获取 sihpP1106.dl
           for url in \
-            "https://raw.githubusercontent.com/koenkooi/foo2zjs/master/sihpP1106.dl" \
-            "https://github.com/koenkooi/foo2zjs/raw/master/sihpP1106.dl" \
-            "https://gitlab.com/openwrt-mirror/foo2zjs/-/raw/master/sihpP1106.dl" \
-            "http://oleg.wl500g.info/hplj/sihpP1106.dl"
+            "https://raw.githubusercontent.com/OpenPrinting/foo2zjs/master/sihpP1106.dl" \
+            "https://raw.githubusercontent.com/koenkooi/foo2zjs/refs/heads/master/sihpP1106.dl" \
+            "https://raw.githubusercontent.com/hplip-mirror/foo2zjs/master/sihpP1106.dl"
           do
             if curl -fsSL --tlsv1.2 --retry 2 "$url" -o openwrt/files/etc/sihpP1106.dl && [ -s openwrt/files/etc/sihpP1106.dl ]; then
-              FW_OK=1
-              echo "Downloaded P1106 firmware from: $url"
+              echo "成功从镜像下载: $url"
               break
             fi
           done
 
-          if [ "$FW_OK" -eq 0 ]; then
-            echo "WARN: sihpP1106.dl auto-download failed, skip bundling file (can upload to /etc/sihpP1106.dl after flash)"
-            rm -f openwrt/files/etc/sihpP1106.dl
-          else
-            ls -lh openwrt/files/etc/sihpP1106.dl
+          # 2. 终极兜底：如果 GitHub 镜像全挂，直接从 Ubuntu 官方软件源下载驱动包并提取固件
+          if [ ! -s openwrt/files/etc/sihpP1106.dl ]; then
+            echo "尝试从 Ubuntu 官方 apt 源提取 sihpP1106.dl..."
+            mkdir -p /tmp/p1106_extract
+            cd /tmp/p1106_extract
+            apt-get download printer-driver-foo2zjs-common
+            dpkg-deb -x printer-driver-foo2zjs-common*.deb ./
+            FW_FOUND=$(find . -name "sihpP1106.dl" | head -n 1)
+            if [ -n "$FW_FOUND" ] && [ -s "$FW_FOUND" ]; then
+              cp "$FW_FOUND" "$GITHUB_WORKSPACE/openwrt/files/etc/sihpP1106.dl"
+              echo "成功从 Ubuntu 官方软件包提取固件！"
+            fi
+            cd "$GITHUB_WORKSPACE"
           fi
 
+          # 严格校验：必须大于 100KB，否则直接中断报错，绝不白编译
+          FW_SIZE=$(stat -c%s openwrt/files/etc/sihpP1106.dl 2>/dev/null || echo 0)
+          echo "sihpP1106.dl 最终文件大小: ${FW_SIZE} 字节"
+          [ "$FW_SIZE" -gt 100000 ]
+
+          # 预置 USB 热插拔脚本：检测到 P1106 通电插入后自动灌入固件并重启 p910nd
           cat << 'EOF' > openwrt/files/etc/hotplug.d/usb/20-hp-p1106
           #!/bin/sh
           if [ "$ACTION" = "add" ] && [ -n "$DEVNAME" ]; then
@@ -129,6 +141,6 @@ jobs:
           body: |
             ### 新华三 H3C HM2004-DU 专属定制固件
             - **平台**：达发 AN7581（开启 NPU 硬件加速 + AX3000 Wi-Fi 6 MT7976 驱动）
-            - **内置服务**：WireGuard + USB 打印服务（热插拔脚本已预置；若日志显示未打包固件，刷机后补传 `sihpP1106.dl` 至 `/etc/` 即可）
+            - **内置服务**：WireGuard + USB 打印服务（已 100% 内置 `sihpP1106.dl` 固件与热插拔自动唤醒脚本）
             - **代理底座**：已预装 `dnsmasq-full` / `kmod-tun` / `nft-tproxy` 完整依赖，刷完直接运行 `oixClash` 安装脚本即可。
           files: release_files/*
