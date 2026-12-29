@@ -47,7 +47,6 @@ jobs:
           cp xg040g-md.config openwrt/.config
           mkdir -p openwrt/files/etc/hotplug.d/usb
 
-          # 多源尝试下载 HP LaserJet Pro P1106 固件 (sihpP1106.dl)
           FW_OK=0
           for url in \
             "https://raw.githubusercontent.com/koenkooi/foo2zjs/master/sihpP1106.dl" \
@@ -69,7 +68,6 @@ jobs:
             ls -lh openwrt/files/etc/sihpP1106.dl
           fi
 
-          # 预置 USB 热插拔脚本：检测到 P1106 通电插入后自动灌入固件并重启 p910nd
           cat << 'EOF' > openwrt/files/etc/hotplug.d/usb/20-hp-p1106
           #!/bin/sh
           if [ "$ACTION" = "add" ] && [ -n "$DEVNAME" ]; then
@@ -105,18 +103,29 @@ jobs:
       - name: Organize output files
         run: |
           mkdir -p release_files
-          find openwrt/bin/targets/airoha/an7581/ -type f \( \
-            -name "*hm2004*sysupgrade.bin" -o \
-            -name "*hm2004*initramfs*" -o \
-            -name "*hm2004*.manifest" \
-          \) -exec cp {} release_files/ \;
+          echo "=== Actual files under openwrt/bin ==="
+          find openwrt/bin -maxdepth 5 -type f | sort
+
+          find openwrt/bin -type f \( \
+            -name "*.bin" -o \
+            -name "*initramfs*" -o \
+            -name "*.manifest" -o \
+            -name "sha256sums" -o \
+            -name "*.sha256" \
+          \) -exec cp -f {} release_files/ \;
+
+          rm -f release_files/*preloader* release_files/*bl31* release_files/*uboot*.fip release_files/*u-boot*
+
+          echo "=== Collected release_files ==="
           ls -lh release_files/
+          test "$(ls -A release_files)"
 
       - name: Upload Release
         uses: softprops/action-gh-release@v2
         with:
           tag_name: hm2004-du-${{ github.run_number }}
           name: H3C HM2004-DU Custom Firmware #${{ github.run_number }}
+          fail_on_empty: true
           body: |
             ### 新华三 H3C HM2004-DU 专属定制固件
             - **平台**：达发 AN7581（开启 NPU 硬件加速 + AX3000 Wi-Fi 6 MT7976 驱动）
